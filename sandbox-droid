@@ -1,0 +1,14 @@
+#!/bin/bash
+set -euo pipefail
+
+key_file=/run/secrets/factory_api_key
+if [[ ! -r "$key_file" || ! -s "$key_file" ]]; then
+    echo 'Factory API key missing. Run ./sandbox setup on your Mac.' >&2
+    exit 1
+fi
+if [[ ! "$(<"$key_file")" =~ ^FACTORY_API_KEY=(fk-[[:alnum:]_.-]+)$ ]]; then
+    echo 'Expected a single FACTORY_API_KEY=fk-... line in .env.' >&2
+    exit 1
+fi
+export FACTORY_API_KEY="${BASH_REMATCH[1]}"
+exec /opt/droid/droid "$@"

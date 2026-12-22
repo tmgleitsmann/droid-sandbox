@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+import argparse
+import getpass
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from integrations import configure
+
+ROOT = Path(__file__).resolve().parent
+PRIVATE = ROOT / ".sandbox"
+KEY = ROOT / ".env"
+PROJECT = "droid-sandbox"
+STATE = PROJECT + "_state"
+DESKTOP = Path("/Applications/Docker.app/Contents/Resources")
+COMMANDS = ("setup", "integrations", "login", "up", "status", "logs", "shell", "stop", "delete", "reset")
+
+
+def run(*args, capture=False, env=None):
+    result = subprocess.run(args, check=True, cwd=ROOT, text=True, env=env,
+                            stdout=subprocess.PIPE if capture else None)
+    if capture:
+        return result.stdout.strip()
+
+
+def available(*args):
+    return subprocess.run(args, cwd=ROOT, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode == 0
+
+
+def prepare_docker(command):
+    os.environ["PATH"] += os.pathsep + str(DESKTOP / "bin")
+    os.environ["DOCKER_CONTEXT"] = "desktop-linux"
+    os.environ["COMPOSE_DISABLE_ENV_FILE"] = "1"
+    for key in ("FACTORY_API_KEY", "COMPOSE_ENV_FILES", "SANDBOX_KEY_FILE", "SANDBOX_REVISION"):
+        os.environ.pop(key, None)
+    if not shutil.which("docker"):
+        raise SystemExit("Install Docker Desktop first.")
+    if not available("docker", "info"):
+        if command not in ("setup", "login", "up"):
+            raise SystemExit("Start Docker Desktop and retry.")
+        run("docker", "desktop", "start", "--timeout", "120")
+
+    # Compose project names and external volumes are global to the Docker engine.
+    folders = run("docker", "ps", "-a", "--filter", f"label=com.docker.compose.project={PROJECT}",
+                  "--format", '{{.Label "com.docker.compose.project.working_dir"}}', capture=True)
+    if any(Path(folder).resolve() != ROOT for folder in folders.splitlines()):
+        raise SystemExit("Another droid-sandbox installation owns the containers.")
+    owner = hashlib.sha256(os.fsencode(ROOT)).hexdigest()
+    label = "droid-sandbox.install"
+    if command == "setup" and not available("docker", "volume", "inspect", STATE):
+        run("docker", "volume", "create", "--label", f"{label}={owner}", STATE, capture=True)
+    if not available("docker", "volume", "inspect", STATE):
+        raise SystemExit("Missing sandbox state. Run ./sandbox setup first.")
+    current = run("docker", "volume", "inspect", STATE, "--format",
+                  '{{index .Labels "droid-sandbox.install"}}', capture=True)
+    if current != owner:
+        raise SystemExit("Another installation owns the state volume. Use the original clone.")
+
+
+def compose(*args, key=KEY):
+    cli = ["docker", "compose"]
+    if not available(*cli, "version"):
+        cli = [str(DESKTOP / "cli-plugins/docker-compose")]
+    cli += ["-p", PROJECT, "-f", "compose.yaml"]
+    mounts = PRIVATE / "mounts.json"
+    if mounts.is_file():
+        cli += ["-f", str(mounts)]
+    env = dict(os.environ, SANDBOX_KEY_FILE=str(key))
+    # Docker may keep binding old inodes after an atomic key or config replacement.
+    if mounts.is_file() and key.is_file():
+        env["SANDBOX_REVISION"] = f"{mounts.stat().st_mtime_ns}-{key.stat().st_mtime_ns}"
+    run(*cli, *args, env=env)
+
+
+def desktop_id():
+    try:
+        data = json.loads((Path.home() / ".factory/computer.json").read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("computerId"), str) and data["computerId"]:
+            return data["computerId"]
+    except (OSError, ValueError):
+        pass
+    raise SystemExit("Open Factory Desktop and sign in on this Mac first.")
+
+
+def check_account(mode, key=KEY):
+    run_id = "DESKTOP_COMPUTER_ID=" + desktop_id()
+    compose("run", "--rm", "-T", "--no-deps", "-e", run_id, "droid", "container-setup", mode, key=key)
+
+
+def verify_key_file():
+    if KEY.is_symlink() or not KEY.is_file() or stat.S_IMODE(KEY.stat().st_mode) != 0o600:
+        raise SystemExit("Expected a private .env file (chmod 600 .env). Run ./sandbox setup if missing.")
+    if not re.fullmatch(rb"FACTORY_API_KEY=fk-[A-Za-z0-9_.-]+\n?", KEY.read_bytes()):
+        raise SystemExit("Unrecognized .env file. Use one unquoted FACTORY_API_KEY entry.")
+
+
+def new_key():
+    if not sys.stdin.isatty():
+        raise SystemExit("Run setup or login in a terminal for hidden key entry.")
+    value = getpass.getpass("Personal API key for your Factory Desktop organization (hidden): ")
+    if not re.fullmatch(r"fk-[A-Za-z0-9_.-]+", value):
+        raise SystemExit("Invalid key format.")
+    with tempfile.NamedTemporaryFile(dir=PRIVATE, delete=False) as out:
+        candidate = Path(out.name)
+        try:
+            out.write(f"FACTORY_API_KEY={value}\n".encode())
+            out.close()
+            check_account("--verify", candidate)
+            candidate.replace(KEY)
+        finally:
+            candidate.unlink(missing_ok=True)
+
+
+def start():
+    verify_key_file()
+    check_account("--check")
+    compose("up", "--no-build", "-d", "droid")
+
+
+def remove(command):
+    print("This removes the container and its writable layer. Shared home files and Droid state are kept.")
+    if input(f"Type {command} to continue: ") != command:
+        print("Cancelled.")
+        return
+    holders = run("docker", "ps", "-a", "--filter", f"volume={STATE}", "--format", "{{.Names}}", capture=True)
+    if holders and holders != PROJECT + "-droid-1":
+        raise SystemExit("Another container has Droid state open. Exit setup or login first.")
+    compose("rm", "--stop", "--force", "droid")
+    if command == "reset":
+        start()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Manage your local Factory Droid sandbox.")
+    parser.add_argument("command", choices=COMMANDS)
+    command = parser.parse_args().command
+    os.umask(0o077)
+    for path in (PRIVATE, ROOT / "shared", PRIVATE / "mounts.json", PRIVATE / "mcp.json", KEY):
+        if path.is_symlink():
+            raise SystemExit(f"Refusing symbolic link: {path.name}")
+    if command in ("setup", "login", "up", "reset"):
+        desktop_id()
+    prepare_docker(command)
+    actions = {"status": ("ps", "-a"), "stop": ("stop", "droid"),
+               "logs": ("logs", "--tail", "100", "droid"), "shell": ("exec", "droid", "bash")}
+    if command in actions:
+        compose(*actions[command])
+        return
+    if command == "delete":
+        remove(command)
+        return
+    if command in ("setup", "integrations"):
+        PRIVATE.mkdir(exist_ok=True)
+        (ROOT / "shared").mkdir(exist_ok=True)
+    if command == "integrations":
+        if run("docker", "ps", "-q", "--filter", f"volume={STATE}", capture=True):
+            raise SystemExit("Finish active sessions and run ./sandbox stop before changing integrations.")
+        print("Replaces your selections. Next up recreates the container, discarding container-only files.")
+        configure(PRIVATE)
+        print("Run ./sandbox up to apply.")
+        return
+    if command == "setup" and not (PRIVATE / "mounts.json").exists():
+        configure(PRIVATE)
+    if not all((PRIVATE / f).is_file() for f in ("mounts.json", "mcp.json")):
+        raise SystemExit("Missing integration settings. Run ./sandbox integrations.")
+    if command in ("setup", "login"):
+        if KEY.exists():
+            verify_key_file()
+        compose("build", "droid")
+        if command == "login" or not KEY.exists():
+            new_key()
+        if command == "login":
+            print("Verified and saved .env. Stop and start the sandbox to use the new key.")
+            return
+        check_account("--register")
+    if command == "reset":
+        verify_key_file()
+        remove(command)
+    else:
+        start()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        sys.exit("Cancelled.")
+    except OSError as exc:
+        sys.exit(str(exc))
+    except subprocess.CalledProcessError as exc:
+        sys.exit(exc.returncode)

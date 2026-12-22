@@ -1,0 +1,59 @@
+#!/bin/bash
+set -euo pipefail
+
+name=droid-sandbox
+config="$HOME/.factory/computer.json"
+
+inventory() {
+    droid computer list --json | jq -e '.computers | arrays'
+}
+
+mode=${1:---register}
+if [[ "$mode" == --check || "$mode" == --daemon ]]; then
+    [[ -s "$config" ]] || { echo 'Run ./sandbox setup to register this sandbox first.' >&2; exit 1; }
+fi
+
+if ! computers=$(inventory); then
+    echo 'Cannot verify your Factory computers. Check connectivity and the API key.' >&2
+    exit 1
+fi
+
+if [[ "$mode" != --daemon ]]; then
+    if [[ -z "${DESKTOP_COMPUTER_ID:-}" ]] || ! jq -e --arg id "$DESKTOP_COMPUTER_ID" \
+        'any(.[]; .id == $id and .thisMachine == false)' <<<"$computers" >/dev/null; then
+        echo 'This key cannot see your Mac. Use a personal key from the same Factory organization as Desktop.' >&2
+        exit 1
+    fi
+fi
+
+[[ "$mode" != --verify ]] || exit 0
+
+registered() {
+    local id
+    [[ -s "$config" ]] && id=$(jq -er .computerId "$config") || return 1
+    jq -e --arg name "$name" --arg id "$id" \
+        'any(.[]; .name == $name and .id == $id and .thisMachine == true)' <<<"$computers" >/dev/null
+}
+
+if registered; then
+    if [[ "$mode" == --daemon ]]; then
+        # The Mac bind mount hides the image's home directory. Keep any local edits.
+        mkdir -p "$HOME/.agents"
+        cp --update=none /usr/local/share/sandbox-instructions.md "$HOME/.agents/AGENTS.md"
+        exec droid daemon --remote-control
+    fi
+    echo "Reusing $name."
+    exit 0
+fi
+
+if [[ "$mode" != --register || -e "$config" ]] || jq -e --arg name "$name" 'any(.[]; .name == $name or .thisMachine == true)' <<<"$computers" >/dev/null; then
+    echo 'Registration conflict: check droid-sandbox in Factory. No registration was removed.' >&2
+    exit 1
+fi
+
+droid computer register "$name" --yes
+computers=$(inventory)
+if ! registered; then
+    echo 'Could not verify registration in the mounted Droid state. Check Factory before retrying.' >&2
+    exit 1
+fi

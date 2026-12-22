@@ -1,0 +1,7 @@
+/shared/
+/.env
+/.env.*
+/.sandbox/
+.DS_Store
+__pycache__/
+*.pyc

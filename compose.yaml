@@ -1,0 +1,38 @@
+name: droid-sandbox
+services:
+  droid:
+    platform: linux/arm64
+    build: .
+    hostname: droid-sandbox
+    init: true
+    cpus: 4
+    mem_limit: 8g
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      sandbox.settings-revision: ${SANDBOX_REVISION:-initial}
+    secrets:
+      - factory_api_key
+    volumes:
+      - type: bind
+        source: ./shared
+        target: /home/ubuntu
+        bind:
+          create_host_path: false
+      - state:/home/ubuntu/.factory
+      - type: bind
+        source: ./.sandbox/mcp.json
+        target: /home/ubuntu/.factory/mcp.json
+        read_only: true
+        bind:
+          create_host_path: false
+
+secrets:
+  factory_api_key:
+    file: ${SANDBOX_KEY_FILE:-./.env}
+
+volumes:
+  state:
+    external: true
+    name: droid-sandbox_state
