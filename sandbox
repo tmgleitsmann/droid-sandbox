@@ -12,7 +12,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from integrations import configure
+from integrations import configure, current_mounts, initialize_local
 
 ROOT = Path(__file__).resolve().parent
 PRIVATE = ROOT / ".sandbox"
@@ -167,10 +167,15 @@ def main():
         configure(PRIVATE)
         print("Run ./sandbox up to apply.")
         return
-    if command == "setup" and not (PRIVATE / "mounts.json").exists():
-        configure(PRIVATE)
+    if command == "setup":
+        if (PRIVATE / "mounts.json").exists():
+            initialize_local(PRIVATE)
+        else:
+            configure(PRIVATE)
     if not all((PRIVATE / f).is_file() for f in ("mounts.json", "mcp.json")):
         raise SystemExit("Missing integration settings. Run ./sandbox integrations.")
+    if not current_mounts(PRIVATE):
+        raise SystemExit("Refresh old integration settings. Run ./sandbox stop, then ./sandbox integrations.")
     if command in ("setup", "login"):
         if KEY.exists():
             verify_key_file()

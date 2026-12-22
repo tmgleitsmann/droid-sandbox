@@ -38,12 +38,13 @@ Choose a permanent location. The launcher supports one installation per Mac
 and ties the Docker state volume to the clone's absolute path. Run the examples
 below from the clone, not inside Docker.
 
-1. Enter an optional project folder, such as `~/Projects/Team Repo`, or press
-   Enter to skip. Give the project root, **not** its `.factory` directory.
-   Type paths with spaces as-is, without shell quotes.
-2. Choose whether to share each available skills directory. Review the MCP
-   servers and select a source number for each one you want. Enter skips it.
-   No skills or servers are required.
+1. Setup creates `.factory/skills/` and `.factory/mcp.json` in this clone
+   if missing. The new folder is empty and the file starts with
+   `{"mcpServers": {}}`. Existing files are never overwritten.
+2. If you have personal skills, choose whether to mount them. Review the
+   available MCP servers and select a source number for each one you want.
+   Enter skips it. With no personal or local sources to select, setup
+   continues without integration prompts.
 3. Wait for the Linux image to build. Paste your personal Factory key only at
    the hidden prompt. Setup checks that the key can see this Mac in Factory
    before saving it and registering **droid-sandbox**. Repeating setup uses
@@ -67,8 +68,8 @@ directory. Use a different folder for unrelated work.
 
 `shared/` is mounted directly as `/home/ubuntu`; `/shared` is a Linux alias.
 Changes and deletions are immediate on both sides. Folder names organize work,
-not access permissions. The optional project you selected during setup is
-**not** mounted as your workspace.
+not access permissions. The clone's `.factory/` is for integration settings,
+not work files.
 
 ## Daily commands
 
@@ -88,24 +89,28 @@ the same time.
 
 ### Skills
 
-Opt in to either or both [skills](https://docs.factory.com/harness/skills) directories:
+To bring in a [skill](https://docs.factory.com/harness/skills) from another
+project, copy its folder (including `SKILL.md` and supporting files) into
+`.factory/skills/` in this clone. No other project directory is requested.
 
 | Mac source | Read-only path inside the sandbox |
 | --- | --- |
-| `~/.factory/skills` | `/home/ubuntu/.factory/skills/mac-personal` |
-| `<project>/.factory/skills` | `/home/ubuntu/.factory/skills/mac-project` |
+| `./.factory/skills` (automatic) | `/home/ubuntu/.factory/skills/sandbox` |
+| `~/.factory/skills` (opt-in) | `/home/ubuntu/.factory/skills/mac-personal` |
 
 Edits on your Mac are live. Start a **new** session and check `/skills` for
 discovery. The entire selected skill tree is readable, and Droid can run
 included scripts. Read-only protects against edits, not execution. Mac-only
 paths, runtimes and tools may need Linux equivalents in the `Dockerfile`.
 If a skill is missing, check for a `SKILL.md` file, duplicate skill names
-and linked folders. The importer skips symlinked profiles and source folders.
+and linked folders. Use real files and directories rather than symlinks.
 
 ### MCP servers
 
-The guided importer reads `~/.factory/mcp.json` and optionally
-`<project>/.factory/mcp.json`. It lists names, transports and sources, not
+Copy the server entries you want into `mcpServers` in `./.factory/mcp.json`,
+then [refresh integrations](#refresh-integrations). The guided importer reads
+this file (`sandbox`) and `~/.factory/mcp.json` (`personal`).
+It lists names, transports and sources, not
 credential values. Choose one source when two servers have the same name.
 Only the selected definitions go into `.sandbox/mcp.json`, mounted read-only
 as the sandbox's user MCP configuration. No servers are bundled.
@@ -126,8 +131,8 @@ as the sandbox's user MCP configuration. No servers are bundled.
 
 ### Refresh integrations
 
-The MCP import is a snapshot. To pick up changes, add a previously missing
-skills folder, or change projects, finish active work and run:
+The MCP import is a snapshot. To update it or change your personal skills
+selection, finish active work and run:
 
 ```sh
 ./sandbox stop
@@ -138,6 +143,12 @@ skills folder, or change projects, finish active work and run:
 Select everything you want to keep. This replaces the previous selections,
 not the original files. Starting again recreates the container. Save work
 under `shared/` before doing this.
+
+**Upgrading from the project-folder prompt?** Run the refresh once, even if
+you previously skipped that prompt. Old settings don't identify which MCP
+servers came from another project. The launcher won't start with those
+settings. If setup never finished, run `./sandbox setup` instead of `up`
+after refreshing.
 
 ### Connectors
 
@@ -155,6 +166,7 @@ connectors instead.
 | --- | --- |
 | `shared/` | Your files, including hidden Linux home files. Back these up separately. |
 | `.env` | Your verified plaintext API key, mode `600`, mounted as a read-only Docker secret. |
+| `.factory/` | Your sandbox-specific skills and MCP source file. |
 | `.sandbox/` | Local skill mount paths and selected MCP definitions. |
 | Docker volume `droid-sandbox_state` | `/home/ubuntu/.factory`, including registration and private session state, separate from Finder. |
 
@@ -164,7 +176,7 @@ SSH agent or Docker socket is mounted. The non-root container has no published
 ports, drops Linux capabilities and uses at most 4 CPUs and 8 GiB RAM.
 
 - `./sandbox delete` removes the container after confirmation and leaves it off.
-  `./sandbox reset` removes it and starts a replacement. Both keep the four
+  `./sandbox reset` removes it and starts a replacement. Both keep the
   locations above. Neither securely erases data. Anything outside the mounts,
   such as `/tmp` or manually installed packages, is lost on replacement.
 - `./sandbox stop`, `./sandbox login`, then `./sandbox up` rotates the key.

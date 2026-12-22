@@ -95,38 +95,63 @@ def select_servers(sources):
     return selected
 
 
-def configure(directory):
-    print("Select trusted sources only. Selected skill trees are readable and executable.")
-    sources = [("personal", Path.home() / ".factory")]
-    project = input("Optional project folder (Enter for none): ").strip()
-    if project:
-        root = Path(project).expanduser().resolve()
-        if not root.is_dir():
-            raise SystemExit("Project folder not found.")
-        if root != Path.home():
-            sources.append(("project", root / ".factory"))
+def initialize_local(directory):
+    local = directory.parent / ".factory"
+    skills = local / "skills"
+    mcp = local / "mcp.json"
+    if local.is_symlink() or skills.is_symlink() or mcp.is_symlink():
+        raise SystemExit("Sandbox .factory, skills and mcp.json must not be symbolic links.")
+    skills.mkdir(parents=True, exist_ok=True)
+    if not mcp.exists():
+        with mcp.open("x", encoding="utf-8") as out:
+            out.write('{"mcpServers": {}}\n')
 
-    mounts = []
+
+def skill_mount(profile, label):
+    return {
+        "type": "bind",
+        "source": str(profile / "skills").replace("$", "$$"),
+        "target": f"/home/ubuntu/.factory/skills/{label}",
+        "read_only": True,
+        "bind": {"create_host_path": False},
+    }
+
+
+def current_mounts(directory):
+    # Old imports didn't record MCP provenance, but never mounted the sandbox skills.
+    try:
+        saved = json.loads((directory / "mounts.json").read_text(encoding="utf-8"))
+        mounts = saved["services"]["droid"]["volumes"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    local = directory.parent / ".factory"
+    personal = Path.home() / ".factory"
+    required = [skill_mount(local, "sandbox")]
+    if local.is_symlink() or (local / "skills").is_symlink():
+        return False
+    if mounts == required:
+        return True
+    return (not personal.is_symlink() and not (personal / "skills").is_symlink()
+            and mounts == required + [skill_mount(personal, "mac-personal")])
+
+
+def configure(directory):
+    initialize_local(directory)
+    local = directory.parent / ".factory"
+    personal = Path.home() / ".factory"
+    mounts = [skill_mount(local, "sandbox")]
     profiles = []
-    for label, profile in sources:
-        if profile.is_symlink():
-            print(f"Skipping linked {label} profile.")
-            continue
-        profiles.append((label, profile))
-        skills = profile / "skills"
+    print("Sandbox .factory/skills is mounted read-only. Use only trusted skills.")
+    if personal.is_symlink():
+        print("Skipping linked personal profile.")
+    else:
+        profiles.append(("personal", personal))
+        skills = personal / "skills"
         if skills.is_symlink():
-            print(f"Skipping linked {label} skills folder.")
-            continue
-        if not skills.is_dir():
-            continue
-        if input(f"Mount {label} .factory/skills read-only? [y/N] ").lower() in ("y", "yes"):
-            mounts.append({
-                "type": "bind",
-                "source": str(skills).replace("$", "$$"),
-                "target": f"/home/ubuntu/.factory/skills/mac-{label}",
-                "read_only": True,
-                "bind": {"create_host_path": False},
-            })
+            print("Skipping linked personal skills folder.")
+        elif skills.is_dir() and input("Mount personal .factory/skills read-only? [y/N] ").lower() in ("y", "yes"):
+            mounts.append(skill_mount(personal, "mac-personal"))
+    profiles.append(("sandbox", local))
 
     servers = select_servers(profiles)
     override = {"services": {"droid": {"volumes": mounts}}}
